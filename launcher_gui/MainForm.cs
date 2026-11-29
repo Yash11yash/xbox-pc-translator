@@ -17,20 +17,27 @@ internal sealed class MainForm : Form
     private readonly ComboBox _cmbFeatureLevel = new();
     private readonly ComboBox _cmbLogLevel = new();
     private readonly CheckBox _chkD3D12Debug = new();
+    private readonly CheckBox _chkAutoPcShims = new();
+    private readonly CheckBox _chkStageToExeDir = new();
 
     private readonly Label _lblConfigSummary = new();
     private readonly Label _lblShimStatus = new();
 
     private readonly string _defaultShimDir;
     private readonly string _inspectorScriptPath;
+    private readonly string _shimBuilderScriptPath;
 
     public MainForm(string? initialGamePath = null)
     {
-        _defaultShimDir = Path.GetFullPath(
+        string compiledShimDir = Path.GetFullPath(
             Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shims", "build", "Release")
         );
+        _defaultShimDir = compiledShimDir;
         _inspectorScriptPath = Path.GetFullPath(
             Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "tools", "inspect_build.py")
+        );
+        _shimBuilderScriptPath = Path.GetFullPath(
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "tools", "build_pc_shims.py")
         );
 
         Text = "Xbox Series X|S -> PC Tweaker & Path Launcher";
@@ -117,15 +124,27 @@ internal sealed class MainForm : Form
         _chkD3D12Debug.Text = "Enable D3D12 Debug Layer (if available on host)";
         _chkD3D12Debug.AutoSize = true;
 
+        _chkAutoPcShims.Text = "Auto-build PC Forwarder/Skip DLLs before launch (sound/GPU/OS -> Windows PC)";
+        _chkAutoPcShims.AutoSize = true;
+        _chkAutoPcShims.Checked = true;
+
+        _chkStageToExeDir.Text = "Copy missing forwarder DLLs next to target .exe (non-destructive)";
+        _chkStageToExeDir.AutoSize = true;
+        _chkStageToExeDir.Checked = true;
+
         AddLabeledControl(tweakGrid, 0, "Device Spoof Mode:", _cmbDeviceMode);
         AddLabeledControl(tweakGrid, 1, "D3D12 Feature Level:", _cmbFeatureLevel);
         AddLabeledControl(tweakGrid, 2, "Trace Log Level:", _cmbLogLevel);
         tweakGrid.Controls.Add(_chkD3D12Debug, 1, 3);
         tweakGrid.SetColumnSpan(_chkD3D12Debug, 2);
+        tweakGrid.Controls.Add(_chkAutoPcShims, 1, 4);
+        tweakGrid.SetColumnSpan(_chkAutoPcShims, 2);
+        tweakGrid.Controls.Add(_chkStageToExeDir, 1, 5);
+        tweakGrid.SetColumnSpan(_chkStageToExeDir, 2);
 
-        AddLabeledControl(tweakGrid, 4, "Launch Arguments:", _txtArgs);
+        AddLabeledControl(tweakGrid, 6, "Launch Arguments:", _txtArgs);
         _txtCustomEnv.PlaceholderText = "Optional semicolon-separated env vars, e.g. XBOX_FORCE_WARP=1;MY_FLAG=true";
-        AddLabeledControl(tweakGrid, 5, "Custom Env Vars:", _txtCustomEnv);
+        AddLabeledControl(tweakGrid, 7, "Custom Env Vars:", _txtCustomEnv);
 
         grpTweaks.Controls.Add(tweakGrid);
 
@@ -138,6 +157,7 @@ internal sealed class MainForm : Form
         };
 
         var btnInspect = new Button { Text = "Inspect Build (PE Imports)", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+        var btnGenShims = new Button { Text = "Generate PC Forwarder DLLs", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         var btnSave = new Button { Text = "Save Profile", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         var btnOpenLog = new Button { Text = "Open Trace Log", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
         var btnOpenFolder = new Button { Text = "Open Game Folder", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
@@ -152,12 +172,13 @@ internal sealed class MainForm : Form
         };
 
         btnInspect.Click += (_, _) => RunInspectBuild();
+        btnGenShims.Click += (_, _) => GeneratePcForwarderDlls();
         btnSave.Click += (_, _) => SaveCurrentProfile(showConfirmation: true);
         btnOpenLog.Click += (_, _) => OpenTraceLog();
         btnOpenFolder.Click += (_, _) => OpenGameFolder();
         btnLaunch.Click += (_, _) => LaunchTargetGame();
 
-        actionBar.Controls.AddRange([btnInspect, btnSave, btnOpenLog, btnOpenFolder, btnLaunch]);
+        actionBar.Controls.AddRange([btnInspect, btnGenShims, btnSave, btnOpenLog, btnOpenFolder, btnLaunch]);
 
         // 4. Console / Output box
         _txtOutput.Dock = DockStyle.Fill;
@@ -241,14 +262,19 @@ internal sealed class MainForm : Form
         string full = Path.GetFullPath(gamePath);
         _txtGamePath.Text = full;
 
-        LaunchProfile profile = LaunchProfile.LoadOrCreate(full, _defaultShimDir);
+        string fallbackShimDir = Directory.Exists(_defaultShimDir)
+            ? _defaultShimDir
+            : Path.Combine(full, ".xbox_pc_data", "pc_shims");
+        LaunchProfile profile = LaunchProfile.LoadOrCreate(full, fallbackShimDir);
         _txtExeOverride.Text = profile.ExeOverride;
-        _txtShimDir.Text = string.IsNullOrWhiteSpace(profile.ShimDir) ? _defaultShimDir : profile.ShimDir;
+        _txtShimDir.Text = string.IsNullOrWhiteSpace(profile.ShimDir) ? fallbackShimDir : profile.ShimDir;
         _txtSaveDir.Text = string.IsNullOrWhiteSpace(profile.SaveDir) ? Path.Combine(full, ".xbox_pc_data", "saves") : profile.SaveDir;
         _txtTempDir.Text = string.IsNullOrWhiteSpace(profile.TempDir) ? Path.Combine(full, ".xbox_pc_data", "temp") : profile.TempDir;
         _txtArgs.Text = profile.ExtraArgs;
         _txtCustomEnv.Text = profile.CustomEnvVars;
         _chkD3D12Debug.Checked = profile.EnableD3D12Debug;
+        _chkAutoPcShims.Checked = profile.AutoGeneratePcShims;
+        _chkStageToExeDir.Checked = profile.StageMissingShimsNextToExe;
 
         SelectComboValue(_cmbDeviceMode, profile.DeviceSpoofMode);
         SelectComboValue(_cmbFeatureLevel, profile.FeatureLevel);
@@ -278,11 +304,24 @@ internal sealed class MainForm : Form
     private void RefreshShimStatus()
     {
         string shimDir = _txtShimDir.Text.Trim();
-        bool d3dReady = File.Exists(Path.Combine(shimDir, "d3d12_xs.dll"));
-        bool rtReady = File.Exists(Path.Combine(shimDir, "xgameruntime.dll"));
+        if (!Directory.Exists(shimDir))
+        {
+            _lblShimStatus.Text = "Shims: Not generated yet (click 'Generate PC Forwarder DLLs' or enable Auto-build)";
+            _lblShimStatus.ForeColor = Color.DarkOrange;
+            return;
+        }
 
-        _lblShimStatus.Text = $"Shims: d3d12_xs.dll={(d3dReady ? "READY" : "NOT BUILT")} | xgameruntime.dll={(rtReady ? "READY" : "NOT BUILT")}";
-        _lblShimStatus.ForeColor = (d3dReady && rtReady) ? Color.DarkGreen : Color.DarkOrange;
+        string[] dlls = Directory.GetFiles(shimDir, "*.dll").Select(Path.GetFileName).Where(n => n is not null).ToArray()!;
+        if (dlls.Length == 0)
+        {
+            _lblShimStatus.Text = "Shims: Folder empty (click 'Generate PC Forwarder DLLs')";
+            _lblShimStatus.ForeColor = Color.DarkOrange;
+        }
+        else
+        {
+            _lblShimStatus.Text = $"Shims READY ({dlls.Length} DLLs): {string.Join(", ", dlls)}";
+            _lblShimStatus.ForeColor = Color.DarkGreen;
+        }
     }
 
     private LaunchProfile BuildProfileFromUi() => new()
@@ -297,6 +336,8 @@ internal sealed class MainForm : Form
         FeatureLevel = _cmbFeatureLevel.SelectedItem?.ToString() ?? "Auto",
         LogLevel = _cmbLogLevel.SelectedItem?.ToString() ?? "Normal",
         EnableD3D12Debug = _chkD3D12Debug.Checked,
+        AutoGeneratePcShims = _chkAutoPcShims.Checked,
+        StageMissingShimsNextToExe = _chkStageToExeDir.Checked,
         CustomEnvVars = _txtCustomEnv.Text.Trim(),
     };
 
@@ -364,6 +405,60 @@ internal sealed class MainForm : Form
         }
     }
 
+    private bool GeneratePcForwarderDlls()
+    {
+        string gamePath = _txtGamePath.Text.Trim();
+        if (!Directory.Exists(gamePath))
+        {
+            MessageBox.Show(this, "Select a valid Game Path first.", "Missing Path", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+        if (!File.Exists(_shimBuilderScriptPath))
+        {
+            AppendLog($"Shim builder script not found: {_shimBuilderScriptPath}");
+            return false;
+        }
+
+        string shimOut = string.IsNullOrWhiteSpace(_txtShimDir.Text)
+            ? Path.Combine(gamePath, ".xbox_pc_data", "pc_shims")
+            : _txtShimDir.Text.Trim();
+        _txtShimDir.Text = shimOut;
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = "python",
+            Arguments = $"\"{_shimBuilderScriptPath}\" --game-path \"{gamePath}\" --out-dir \"{shimOut}\"",
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+
+        AppendLog($"Generating Windows PC forwarder/skip DLLs in {shimOut}...");
+        try
+        {
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                AppendLog("Failed to start python.");
+                return false;
+            }
+            string stdout = proc.StandardOutput.ReadToEnd();
+            string stderr = proc.StandardError.ReadToEnd();
+            proc.WaitForExit();
+
+            if (!string.IsNullOrWhiteSpace(stdout)) AppendLog(stdout.TrimEnd());
+            if (!string.IsNullOrWhiteSpace(stderr)) AppendLog("[stderr] " + stderr.TrimEnd());
+            RefreshShimStatus();
+            return proc.ExitCode == 0;
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Error generating PC shims: {ex.Message}");
+            return false;
+        }
+    }
+
     private void LaunchTargetGame()
     {
         if (!SaveCurrentProfile(showConfirmation: false))
@@ -372,11 +467,31 @@ internal sealed class MainForm : Form
         }
 
         LaunchProfile p = BuildProfileFromUi();
+        if (p.AutoGeneratePcShims)
+        {
+            GeneratePcForwarderDlls();
+            p = BuildProfileFromUi();
+        }
+
         string? targetExe = ResolveTargetExe(p);
         if (targetExe is null || !File.Exists(targetExe))
         {
             MessageBox.Show(this, "Could not locate target .exe. Specify it in Target .exe.", "Missing Executable", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
+        }
+
+        string exeDir = Path.GetDirectoryName(targetExe) ?? p.GamePath;
+        if (p.StageMissingShimsNextToExe && Directory.Exists(p.ShimDir))
+        {
+            foreach (string shimDll in Directory.GetFiles(p.ShimDir, "*.dll"))
+            {
+                string dest = Path.Combine(exeDir, Path.GetFileName(shimDll));
+                if (!File.Exists(dest))
+                {
+                    File.Copy(shimDll, dest);
+                    AppendLog($"Staged missing DLL next to .exe: {Path.GetFileName(shimDll)}");
+                }
+            }
         }
 
         Directory.CreateDirectory(p.SaveDir);

@@ -15,6 +15,8 @@ internal sealed class LaunchProfile
     public string FeatureLevel { get; set; } = "Auto";
     public bool EnableD3D12Debug { get; set; }
     public string LogLevel { get; set; } = "Normal";
+    public bool AutoGeneratePcShims { get; set; } = true;
+    public bool StageMissingShimsNextToExe { get; set; } = true;
     public string CustomEnvVars { get; set; } = string.Empty;
 
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };

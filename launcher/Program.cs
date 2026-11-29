@@ -28,6 +28,7 @@ internal static class Program
         string? saveDir = null;
         string extraArgs = string.Empty;
         bool dryRun = false;
+        bool autoShims = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -50,6 +51,9 @@ internal static class Program
                     break;
                 case "--dry-run":
                     dryRun = true;
+                    break;
+                case "--auto-shims":
+                    autoShims = true;
                     break;
                 default:
                     Console.Error.WriteLine($"Unknown or incomplete argument: {args[i]}");
@@ -74,9 +78,16 @@ internal static class Program
             return 1;
         }
 
+        string compiledShimDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shims", "build", "Release"));
+        string autoShimDir = Path.Combine(fullGamePath, ".xbox_pc_data", "pc_shims");
         string resolvedShimDir = !string.IsNullOrWhiteSpace(shimDir)
             ? Path.GetFullPath(shimDir)
-            : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shims", "build", "Release"));
+            : (Directory.Exists(compiledShimDir) ? compiledShimDir : autoShimDir);
+
+        if (autoShims)
+        {
+            RunAutoShimGenerator(fullGamePath, resolvedShimDir);
+        }
 
         string resolvedSaveDir = !string.IsNullOrWhiteSpace(saveDir)
             ? Path.GetFullPath(saveDir)
@@ -215,17 +226,45 @@ internal static class Program
 
     private static void CheckShimDlls(string shimDir)
     {
-        string[] expectedShims = ["d3d12_xs.dll", "xgameruntime.dll"];
         Console.WriteLine("\nShim DLL Status:");
-        foreach (string dll in expectedShims)
+        if (!Directory.Exists(shimDir))
         {
-            string path = Path.Combine(shimDir, dll);
-            Console.WriteLine($"  - {dll,-18}: {(File.Exists(path) ? "READY" : "NOT BUILT")}");
+            Console.WriteLine("  - No shims directory found (pass --auto-shims to auto-generate PC forwarder/skip DLLs)");
+            return;
         }
+
+        string[] dlls = Directory.GetFiles(shimDir, "*.dll");
+        if (dlls.Length == 0)
+        {
+            Console.WriteLine("  - Shims directory is empty (pass --auto-shims to auto-generate PC forwarder/skip DLLs)");
+            return;
+        }
+
+        foreach (string dll in dlls)
+        {
+            Console.WriteLine($"  - {Path.GetFileName(dll),-22}: READY");
+        }
+    }
+
+    private static void RunAutoShimGenerator(string gamePath, string shimOutDir)
+    {
+        string script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "tools", "build_pc_shims.py"));
+        if (!File.Exists(script))
+        {
+            Console.Error.WriteLine($"Warning: build_pc_shims.py not found at {script}");
+            return;
+        }
+        using var proc = Process.Start(new ProcessStartInfo
+        {
+            FileName = "python",
+            Arguments = $"\"{script}\" --game-path \"{gamePath}\" --out-dir \"{shimOutDir}\"",
+            UseShellExecute = false,
+        });
+        proc?.WaitForExit();
     }
 
     private static void PrintUsage()
     {
-        Console.WriteLine("Usage: XboxPcRunner --game-path <dir> [--exe <exe>] [--shim-dir <dir>] [--save-dir <dir>] [--args \"...\"] [--dry-run]");
+        Console.WriteLine("Usage: XboxPcRunner --game-path <dir> [--exe <exe>] [--shim-dir <dir>] [--save-dir <dir>] [--args \"...\"] [--auto-shims] [--dry-run]");
     }
 }
