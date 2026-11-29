@@ -1,0 +1,13 @@
+[Bb]in/
+[Oo]bj/
+build/
+CMakeFiles/
+CMakeCache.txt
+*.cmake
+*.dir/
+*.sln
+*.vcxproj*
+*.py[cod]
+__pycache__/
+.vs/
+.vscode/

@@ -1,0 +1,9 @@
+LIBRARY xgameruntime
+EXPORTS
+    XGameRuntimeInitialize
+    XGameRuntimeUninitialize
+    XSystemGetDeviceType
+    XTaskQueueCreate
+    XTaskQueueCloseHandle
+    XUserGetMaxUsers
+    XGameSaveInitializeProvider
